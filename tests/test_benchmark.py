@@ -43,8 +43,11 @@ def _measure(iterations: int = 2000) -> list[float]:
 
 
 def test_redaction_budget_under_0_2_ms() -> None:
-    samples = _measure(500)
+    samples = _measure(1000)
     median = statistics.median(samples)
-    p95 = sorted(samples)[int(len(samples) * 0.95)]
+    ordered = sorted(samples)
+    p95 = ordered[int(len(ordered) * 0.95)]
+    p99 = ordered[int(len(ordered) * 0.99)]
     assert median < BUDGET_MS, f"中位 {median:.3f} ms 超预算 {BUDGET_MS} ms"
     assert p95 < BUDGET_MS, f"p95 {p95:.3f} ms 超预算 {BUDGET_MS} ms"
+    assert p99 < BUDGET_MS, f"p99 {p99:.3f} ms 超预算 {BUDGET_MS} ms"

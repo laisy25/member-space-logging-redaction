@@ -62,6 +62,33 @@ def test_org_site_user_are_read_from_headers(build_client) -> None:
     assert access_lines(buf)[0]["user_id"] is None
 
 
+def test_forged_context_headers_do_not_break_request_id(build_client) -> None:
+    """伪造/超长的身份头一律置 null，且不影响 request_id 的生成与回写。
+
+    这三个头在生产由网关按登录态覆写；直连应用时可能是任意文本，
+    所以只接受 UUID 形状，其它值既不落日志也不进 SQL 条件。
+    """
+    client, buf = build_client()
+    resp = client.get(
+        "/healthz",
+        headers={
+            "X-Org-Id": "not-a-uuid OR 1=1",
+            "X-Site-Id": "x" * 5000,
+            "X-User-Id": "../../etc/passwd",
+        },
+    )
+    assert resp.status_code == 200
+    rid = resp.headers["x-request-id"]
+    assert len(rid) == 32
+    row = access_lines(buf)[0]
+    assert row["org_id"] is None
+    assert row["site_id"] is None
+    assert row["user_id"] is None
+    assert row["request_id"] == rid
+    assert "1=1" not in buf.getvalue()
+    assert "../../etc/passwd" not in buf.getvalue()
+
+
 def test_route_template_is_used_for_parameterised_paths(build_client) -> None:
     """记录路由模板 /api/v1/members/{member_id}，而不是把 UUID 写进 route 字段。"""
     client, buf = build_client()

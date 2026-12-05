@@ -35,6 +35,20 @@ python scripts/verify_logs.py container-logs.txt --min-access 4
 `python -m pytest` 当前结果：**67 passed**（`evidence/tests.txt`）。
 基准：p50 **0.043 ms**、p95 **0.048 ms**、p99 **0.069 ms**，预算 0.2 ms（`evidence/bench-redaction.txt`）。
 
+`scripts/verify_logs.py` 的判定口径（验收 ④ 的机器判据）：
+
+1. 文件里**每一行**都必须能 `json.loads` 成功——出现任何非 JSON 行即失败（uvicorn
+   默认访问日志正是纯文本行，这一条同时兜住「混入第二种格式」）；
+2. 每行都过一遍 uvicorn 默认访问日志正则
+   `^[A-Z]+:\s+\S+ - "(GET|POST|…) \S+ HTTP/\d\.\d" \d{3}`，命中即失败；
+3. `logger == "app.access"` 的行数 ≥ `--min-access`；
+4. 样本 PII 明文（手机号、身份证、邮箱、银行卡、JWT、口令）一个都不出现，
+   且 `[REDACTED]`、`138****8000`、`z***@example.com` 必须出现。
+
+容器日志那次运行是 10 行、5 行 `app.access`，所以 workflow 里用
+`--min-access 4` 作为下限（下限取 4 是为了容忍采集端丢最后一行的极端情况，
+实际输出 5 行）；本地冒烟同样 5 行 `app.access`，用 `--min-access 5`。
+
 ## 2. 为什么选 logging.Filter，而不是 structlog
 
 工单允许二选一，README 要说明选择。这里选 `logging.Filter`：
@@ -109,8 +123,35 @@ INFO 行会打印完整 URL（含 query 参数），等于绕开结构化字段�
    `disabled = True`、`propagate = False`——即使部署方忘了加 `--no-access-log`，
    也不会出现「默认格式 + 未脱敏」的第二行。
 
+可粘贴的两种写法：
+
+```bash
+# 命令行（Dockerfile 第 33 行 CMD 用的就是这条）
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log
+```
+
+```python
+# 进程内启动
+import uvicorn
+from app.core.logging import configure_logging
+
+configure_logging()                      # 已在 import app.main 时调用，这里幂等重复一次
+uvicorn.run("app.main:app", host="0.0.0.0", port=8000, access_log=False)
+```
+
+对应用例：`test_uvicorn_access_logger_is_disabled`（logger 本体被禁用）与
+`test_no_uvicorn_default_access_line_in_output`（输出里没有默认格式行）。
+
 `uvicorn` / `uvicorn.error` 保留（启动、崩溃信息有用），但 handler 被清空、改为向根
 logger 传播，所以它们也走同一套 JSON + 脱敏，不会自带一份不带 `request_id` 的行。
+
+### 5.1 身份头由网关覆写
+
+`X-Org-Id` / `X-Site-Id` / `X-User-Id` 属于**信任边界在网关**的头：生产部署时由
+网关（或反向代理）按登录态覆写这三个头，并在入口处剥掉客户端自带的值。应用侧只做
+形状校验（必须是 UUID），非 UUID 一律记 `null`，既不写进日志也不作为后续 SQL 条件。
+直连应用端口（绕过网关）的环境必须保证端口不对外暴露。对应用例：
+`test_forged_context_headers_do_not_break_request_id`。
 
 验收 ④ 的判定同时写在两处：用例 `test_no_uvicorn_default_access_line_in_output`
 （正则匹配 uvicorn 默认格式），以及 `scripts/verify_logs.py`（对真实容器日志流）。

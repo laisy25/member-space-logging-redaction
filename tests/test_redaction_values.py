@@ -35,6 +35,30 @@ def test_jwt_is_replaced_as_a_whole() -> None:
 def test_bank_card_keeps_last_four() -> None:
     masked = redact_text(BANK_CARD)
     assert masked == "*" * 15 + "0123"
+    # 16 位卡同样只保留后 4 位
+    assert redact_text("6222021234567890") == "*" * 12 + "7890"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ORDER-20261206-0001",           # 含字母的订单号
+        "202612060001",                  # 12 位纯数字，低于银行卡下限
+        "9d1b0f7e-0000-4000-8000-000000000000",  # UUID
+        "trace/abc123",
+    ],
+)
+def test_non_pii_numbers_are_not_over_redacted(value: str) -> None:
+    """反向用例：不该被银行卡规则误伤（订单号、短数字、UUID 原样保留）。"""
+    assert redact_text(value) == value
+
+
+def test_long_digit_run_keeps_only_last_four() -> None:
+    """16-19 位数字一律按银行卡处理：宁可多遮，也不能把 19 位订单号当明文留下。"""
+    order_like = "1234567890123456789"
+    masked = redact_text(order_like)
+    assert masked == "*" * 15 + "6789"
+    assert order_like not in masked
 
 
 def test_pii_values_are_masked() -> None:
