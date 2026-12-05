@@ -1,44 +1,43 @@
 # GitHub Actions 运行记录（容器日志证据的来源）
 
-run id      : 47564417866
-run url     : https://github.com/laisy25/member-space-logging-redaction/actions/runs/47564417866
-repo        : https://github.com/laisy25/member-space-logging-redaction
-head sha    : b30f7bbff34710a38dd4fa7aa60e1d84a1f1cd76
-status      : completed / success
-created at  : 2026-12-05T20:16:22Z
+run id     : 47564818845
+run url    : https://github.com/laisy25/member-space-logging-redaction/actions/runs/47564818845
+repo       : https://github.com/laisy25/member-space-logging-redaction
+status     : completed / success
+created at : 2026-12-05T20:20:26Z
+head 内容  : 与本仓库当前 HEAD 的代码、测试、Dockerfile 完全相同（evidence 文件为随后补提交）
 
 ## jobs
 
-- test: completed / success
 - container-logs: completed / success
+- test: completed / success
 
 ## 该次运行里的 pytest（Python 3.11.18，Linux runner）
 
-======================== 67 passed, 1 warning in 1.09s ========================
+======================== 73 passed, 1 warning in 1.20s ========================
 
 ## 该次运行里的脱敏基准（同上环境）
 
 `
 redaction benchmark (single access-log record, 15 fields + nested body)
 python            3.11.18
-platform          Linux-7.0.0-1020-azure-x86_64-with-glibc2.43
+platform          Linux-7.0.0-1018-aws-x86_64-with-glibc2.43
 iterations        20000
 
 metric            value
 ----------------  ---------------
-p50               0.0517 ms
-mean              0.0524 ms
-p95               0.0582 ms
-p99               0.0671 ms
-max               0.2220 ms
-throughput        19043.0 rec/s
+p50               0.0453 ms
+mean              0.0461 ms
+p95               0.0539 ms
+p99               0.0578 ms
+max               0.1479 ms
+throughput        21640.2 rec/s
 
 budget            < 0.2 ms  =>  PASS
 `
 
-## 容器日志产物
+## 容器日志
 
-由 workflow 的 container-logs job 执行 docker logs logkit > container-logs.txt 后作为 artifact 上传，
-本仓库 evidence/container-logs.txt 即该 artifact 原件（未经改动）。
-
-对应校验步骤：python scripts/verify_logs.py container-logs.txt --min-access 4 → PASS。
+workflow 的 container-logs job 执行 docker build → docker run → curl 打 5 个请求 →
+docker logs logkit > container-logs.txt → python scripts/verify_logs.py container-logs.txt --min-access 4（PASS）→ 上传 artifact。
+本仓库 evidence/container-logs.txt 即该 artifact 原件，未经改动。
