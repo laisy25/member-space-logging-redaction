@@ -32,7 +32,7 @@ docker logs <container> > container-logs.txt
 python scripts/verify_logs.py container-logs.txt --min-access 4
 ```
 
-`python -m pytest` 当前结果：**67 passed**（`evidence/tests.txt`）。
+`python -m pytest` 当前结果：**76 passed**（`evidence/tests.txt`）。
 基准：p50 **0.043 ms**、p95 **0.048 ms**、p99 **0.069 ms**，预算 0.2 ms（`evidence/bench-redaction.txt`）。
 
 `scripts/verify_logs.py` 的判定口径（验收 ④ 的机器判据）：
@@ -109,6 +109,16 @@ INFO 行会打印完整 URL（含 query 参数），等于绕开结构化字段�
 
 递归：`dict` / `list` / `tuple` / `set` 逐层处理，深度上限 8（超出记 `[DEPTH-LIMIT]`），
 自引用结构记 `[CYCLE]`。幂等：对已脱敏文本再跑一次结果不变（有用例断言）。
+
+**匹配优先级（写死在 `VALUE_RULE_ORDER`，有用例钉住）**：JWT → 邮箱 → 身份证（18 位）
+→ 银行卡（16–19 位）→ 手机号（11 位）。身份证必须排在银行卡之前：两者正则都能匹配
+18 位纯数字，顺序反了就会把身份证按「只保留后 4 位」处理，掩码形状与工单不符。
+前置规则先替换掉自己的片段（JWT 变 `[JWT]`、身份证变带 `*` 的形状），后续规则因此
+不会再命中同一段文本。
+
+**已知边界**：口令、密钥这类没有形状特征的值只能靠键名规则；自由文本里裸写的口令
+不被识别（也不该被识别，否则自由文本会被大面积误伤）。用例
+`test_free_text_password_without_sensitive_key_is_not_guessed` 把这条边界钉住。
 
 ### 4.3 请求体 / 响应体
 
@@ -191,3 +201,13 @@ logger 传播，所以它们也走同一套 JSON + 脱敏，不会自带一份�
 | 配置中心 | 四个环境变量 | 换成配置中心的同名键，读取处只有 `configure_logging()` 与规则表 |
 | 审计日志 | 本单只做运行日志 | 审计走独立表与独立保留策略，不在本单范围 |
 | 日志采集 | stdout 单行 JSON | 采集侧按 `logger` / `level` / `status` 建索引，无需解析自定义格式 |
+
+## 9. 证据索引
+
+| 文件 | 内容 | 生成方式 |
+| --- | --- | --- |
+| `evidence/tests.txt` | 全部用例输出（76 passed） | `python -m pytest` |
+| `evidence/bench-redaction.txt` | 脱敏基准 p50 / p95 / p99 与吞吐 | `python benchmarks/bench_redaction.py` |
+| `evidence/local-run.txt` | 本地真 uvicorn 的完整 stdout（12 行、6 行 app.access） | `python scripts/local_smoke.py --out evidence/local-run.txt` |
+| `evidence/container-logs.txt` | **容器日志原件**：`docker logs` 抓下来、经 `verify_logs.py` 断言 PASS | CI job `container-logs` 的 artifact，未经改动 |
+| `evidence/ci-run.txt` | 该次 Actions 运行的 id / URL / 结论 / pytest 汇总 / 基准输出 | `gh run view` + artifact 回填 |

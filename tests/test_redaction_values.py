@@ -39,6 +39,18 @@ def test_bank_card_keeps_last_four() -> None:
     assert redact_text("6222021234567890") == "*" * 12 + "7890"
 
 
+def test_id_card_takes_precedence_over_bank_card_rule() -> None:
+    """18 位纯数字按身份证处理（首尾各留 1 位），不被 16–19 位银行卡规则抢走。
+
+    两条规则的正则都匹配 18 位数字，顺序写死为身份证在前（`VALUE_RULE_ORDER`），
+    这条用例把优先级钉住，防止以后调序时静默改变掩码形状。
+    """
+    eighteen_digits = "110101199003077771"
+    masked = redact_text(eighteen_digits)
+    assert masked == "1" + "*" * 16 + "1"
+    assert masked[-4:] != "7771", "被银行卡规则抢先处理了（只保留后 4 位）"
+
+
 @pytest.mark.parametrize(
     "value",
     [

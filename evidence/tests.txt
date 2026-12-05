@@ -1,21 +1,22 @@
 ============================= test session starts =============================
 platform win32 -- Python 3.14.0, pytest-9.2.0, pluggy-1.7.0
-Using --randomly-seed=3834164980
+Using --randomly-seed=3631104910
 rootdir: C:\Users\36315\Documents\deepseek-harness\default-workspace\deliveries\clawhunt-3190
 configfile: pytest.ini
 testpaths: tests
 plugins: anyio-4.15.1, hypothesis-6.170.28, asyncio-1.5.0, cov-7.1.0, randomly-5.1.0, rerunfailures-16.7, xdist-3.8.0
 asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
-collected 73 items
+collected 76 items
 
 tests\test_access_log.py .....                                           [  6%]
-tests\test_benchmark.py .                                                [  8%]
-tests\test_redaction_values.py ................                          [ 30%]
-tests\test_middleware.py .........                                       [ 42%]
-tests\test_nested_structures.py .....                                    [ 49%]
-tests\test_logging_fields.py ......                                      [ 57%]
-tests\test_redaction_keys.py ...........................                 [ 94%]
-tests\test_body_whitelist.py ....                                        [100%]
+tests\test_middleware.py .........                                       [ 18%]
+tests\test_logging_fields.py ......                                      [ 26%]
+tests\test_nested_structures.py .....                                    [ 32%]
+tests\test_body_whitelist.py ....                                        [ 38%]
+tests\test_redaction_values.py .................                         [ 60%]
+tests\test_redaction_keys.py ...........................                 [ 96%]
+tests\test_benchmark.py .                                                [ 97%]
+tests\test_end_to_end.py ..                                              [100%]
 
 ============================== warnings summary ===============================
 tests/test_access_log.py::test_no_uvicorn_default_access_line_in_output
@@ -23,4 +24,4 @@ tests/test_access_log.py::test_no_uvicorn_default_access_line_in_output
     from starlette.testclient import TestClient as TestClient  # noqa
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-======================== 73 passed, 1 warning in 1.20s ========================
+======================== 76 passed, 1 warning in 1.26s ========================

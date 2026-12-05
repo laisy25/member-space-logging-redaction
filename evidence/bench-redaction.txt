@@ -5,11 +5,11 @@ iterations        20000
 
 metric            value
 ----------------  ---------------
-p50               0.0424 ms
-mean              0.0433 ms
-p95               0.0460 ms
-p99               0.0651 ms
-max               0.2381 ms
-throughput        23036.0 rec/s
+p50               0.0437 ms
+mean              0.0451 ms
+p95               0.0491 ms
+p99               0.0798 ms
+max               0.2756 ms
+throughput        22101.7 rec/s
 
 budget            < 0.2 ms  =>  PASS
