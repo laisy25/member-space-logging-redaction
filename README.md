@@ -1,0 +1,152 @@
+# 会员空间平台 · 结构化日志与落盘前脱敏过滤器
+
+对应工单 **S2-INFRA-026**（Stage ii 数据与权限底座 / 云环境、CI/CD 与运维基础）。
+
+单行 JSON 日志写到 stdout，由 Docker 日志驱动轮转落盘；脱敏在**序列化之前**完成，
+所以从容器日志里拿到的那一行，敏感值已经不可能以明文出现。
+
+- 统一出口：`app/core/logging.py`
+- 脱敏引擎：`app/core/redaction.py` + 规则表 `app/core/redaction_rules.py`
+- 请求日志中间件：`app/middleware/request_log.py`（纯 ASGI）
+- 样例应用：`app/main.py`（只为证明中间件、白名单、uvicorn 访问日志关闭都在真实链路上生效）
+
+## 1. 运行与测试
+
+```bash
+python -m pip install -r requirements.txt
+
+# 测试（验收 ①②③④ 的用例全在这里）
+python -m pytest
+
+# 脱敏基准（验收 ③）
+python benchmarks/bench_redaction.py
+
+# 本地起真 uvicorn 打真请求，把 stdout 落成日志流并校验（等价于容器日志那一步）
+python scripts/local_smoke.py --out evidence/local-run.txt
+python scripts/verify_logs.py evidence/local-run.txt --min-access 5
+
+# 容器
+docker build -t logkit:ci .
+docker run --rm -p 18080:8000 logkit:ci
+docker logs <container> > container-logs.txt
+python scripts/verify_logs.py container-logs.txt --min-access 4
+```
+
+`python -m pytest` 当前结果：**67 passed**（`evidence/tests.txt`）。
+基准：p50 **0.043 ms**、p95 **0.048 ms**、p99 **0.069 ms**，预算 0.2 ms（`evidence/bench-redaction.txt`）。
+
+## 2. 为什么选 logging.Filter，而不是 structlog
+
+工单允许二选一，README 要说明选择。这里选 `logging.Filter`：
+
+1. **时机是语言保证的**。Filter 挂在 Handler 上，logging 模块保证它在
+   `Formatter.format()` 之前执行；structlog 的 processor 顺序由代码自己拼，
+   一旦有人在链尾加一个处理器，脱敏就可能被绕过。
+2. **覆盖第三方 logger**。挂 Handler 而不是某个 logger，uvicorn、httpx、
+   sqlalchemy 写进来的记录同样过脱敏。自己的日志干净、依赖库的日志脏，
+   是这类工单上线后最常见的漏点。
+3. **零额外依赖、开销可控**。脱敏预算（<0.2 ms）全部花在自己的代码上，
+   不消耗在第三方处理器链的对象构造上；实测单条 0.043 ms，约 2.2 万条/秒。
+
+对应地，`configure_logging()` 还把 `httpx` / `httpcore` 压到 WARNING：它们的
+INFO 行会打印完整 URL（含 query 参数），等于绕开结构化字段直接漏明文。
+
+## 3. 字段表
+
+每一条日志都包含下列字段；缺值写 `null`，不省略字段（便于日志平台建索引）。
+
+| 字段 | 类型 | 来源 | 说明 |
+| --- | --- | --- | --- |
+| `ts` | string | 记录时间 | ISO 8601、UTC、毫秒精度、以 `Z` 结尾 |
+| `level` | string | 日志级别 | `INFO` / `WARNING` / `ERROR` … |
+| `logger` | string | logger 名 | 访问日志固定为 `app.access` |
+| `msg` | string | 消息 | 访问日志固定为 `access` |
+| `request_id` | string | 中间件 | 沿用请求头 `X-Request-ID`，否则生成 32 位 hex；同时回写响应头 |
+| `org_id` | string \| null | 请求头 `X-Org-Id` | 只接受 UUID，非 UUID 记 `null`（不落自由文本） |
+| `site_id` | string \| null | 请求头 `X-Site-Id` | 同上 |
+| `user_id` | string \| null | 请求头 `X-User-Id` | 内部 UUID；不写姓名、手机号、邮箱 |
+| `route` | string | 路由模板 | 形如 `/api/v1/members/{member_id}`，不是把 UUID 写进字段 |
+| `status` | int \| null | 响应状态 | 请求完成后的状态码 |
+| `duration_ms` | float \| null | 中间件计时 | 毫秒，保留 3 位小数 |
+| `env` | string | `LOG_ENV` | 环境标识，默认 `dev`，容器内为 `prod` |
+
+附加字段（仅访问日志与显式 `extra`）：`method`、`req_body`、`res_body`、`member_id`、
+`exc`（异常文本，同样先脱敏）。
+
+## 4. 脱敏规则表
+
+### 4.1 键名规则（命中后值整体替换为 `[REDACTED]`）
+
+| 规则 | 键名 | 补充 |
+| --- | --- | --- |
+| ① 整名命中 | `password`、`passwd`、`secret`、`token`、`access_token`、`refresh_token`、`authorization`、`cookie`、`totp`、`otp_code`、`id_card`、`bank_card` | 键名先归一：去空白、转小写、`-` 视同 `_` |
+| ① 复合名 | `user_password`、`X-Authorization`、`id_card_no`、`bank_card_number` | 键名含复合名，或按 `_` 切段后命中敏感片段 |
+| ① 部署扩展 | `LOG_REDACT_EXTRA_KEYS` 逗号分隔 | 进程启动时读取 |
+
+### 4.2 值规则（对字符串值执行，顺序固定）
+
+| 规则 | 命中 | 输出 | 说明 |
+| --- | --- | --- | --- |
+| ② JWT | 三段 base64url `eyJ…` | `[JWT]` | 先跑，避免被后面的数字规则切碎 |
+| ③ 邮箱 | `local@domain.tld` | 首字符 + `***` + 域名，如 `z***@example.com` | 保留域名便于定位租户 |
+| ④ 身份证 | 18 位（末位可为 `X`） | 首 1 位 + 16 个 `*` + 末 1 位 | 先于银行卡，避免 18 位被「保留后 4 位」 |
+| ⑤ 银行卡 | 16–19 位 | 前 12–15 位转 `*`、保留后 4 位 | 如 `***************0123` |
+| ⑥ 手机号 | 11 位、`1[3-9]` 开头 | 前 3 + `****` + 后 4，如 `138****8000` | 全部带数字边界断言，不切断长数字 |
+
+递归：`dict` / `list` / `tuple` / `set` 逐层处理，深度上限 8（超出记 `[DEPTH-LIMIT]`），
+自引用结构记 `[CYCLE]`。幂等：对已脱敏文本再跑一次结果不变（有用例断言）。
+
+### 4.3 请求体 / 响应体
+
+默认**不记录**。只有 `LOG_BODY_WHITELIST`（逗号分隔的路由）声明的接口才记录，
+且同样经过上面两条规则；超过 4 KiB 只记 `{"truncated": true, "bytes": N}`，
+非 JSON 只记前 512 字符文本。
+
+## 5. 关闭 uvicorn 默认访问日志（双保险）
+
+1. 启动参数：`uvicorn app.main:app --no-access-log`（Dockerfile 的 `CMD` 就是这条）。
+2. 应用内兜底：`configure_logging()` 清空 `uvicorn.access` 的 handler，并置
+   `disabled = True`、`propagate = False`——即使部署方忘了加 `--no-access-log`，
+   也不会出现「默认格式 + 未脱敏」的第二行。
+
+`uvicorn` / `uvicorn.error` 保留（启动、崩溃信息有用），但 handler 被清空、改为向根
+logger 传播，所以它们也走同一套 JSON + 脱敏，不会自带一份不带 `request_id` 的行。
+
+验收 ④ 的判定同时写在两处：用例 `test_no_uvicorn_default_access_line_in_output`
+（正则匹配 uvicorn 默认格式），以及 `scripts/verify_logs.py`（对真实容器日志流）。
+
+## 6. 生产可行性
+
+- **性能**：脱敏在请求路径上是 O(字段数) 的纯 Python 循环，单条 0.043 ms；
+  访问日志在请求结束后同步写一行（stdout 缓冲），不引入额外线程。
+- **并发**：`request_id` / `org_id` / `site_id` / `user_id` 用 `ContextVar` 绑定，
+  asyncio 下每个任务各自一份，不会串号；中间件用纯 ASGI 实现，不额外套一层
+  `anyio` 任务，对 `StreamingResponse` 与 background task 无副作用。
+- **幂等与重试**：日志写出失败不影响响应（`finally` 中记录）；日志本身按行幂等，
+  重复采集不会产生半行（单行 JSON，无内嵌换行）。
+- **超时与降级**：日志路径不做网络 IO，不设超时；白名单体超限即截断，保证单条
+  日志有上界，避免刷盘打满。
+- **真实来源**：字段值来自请求头与中间件计时；敏感配置全部走环境变量
+  （`LOG_ENV`、`LOG_LEVEL`、`LOG_BODY_WHITELIST`、`LOG_REDACT_EXTRA_KEYS`），
+  代码里不写死任何密钥或地址。
+- **数据**：全部为虚构样本（`13800138000`、`11010119900307777X`、`example.com`、
+  自造 JWT），不含真实个人信息或企业信息；交付物不出现客户名称。
+
+## 7. CI
+
+`.github/workflows/ci.yml` 两个 job：
+
+- `test`：Python 3.11 + `python -m pytest` + 基准，上传 `evidence/`。
+- `container-logs`：`docker build` → `docker run` → `curl` 打 5 个请求
+  （含带 `X-Request-ID` 的、带非法 `X-Request-ID` 的）→ `docker logs` 落盘 →
+  `scripts/verify_logs.py` 断言「无 uvicorn 默认访问日志行、样本 PII 全脱敏」
+  → 上传 `container-logs.txt` 产物。
+
+## 8. 对接点（其他工单）
+
+| 对接点 | 现状 | 接进来时怎么改 |
+| --- | --- | --- |
+| 鉴权 / 会话 | 用请求头 `X-Org-Id` / `X-Site-Id` / `X-User-Id` 传入内部 UUID | 换成从 JWT 解出的 claim 后调用同一组 `bind_request_context()` |
+| 配置中心 | 四个环境变量 | 换成配置中心的同名键，读取处只有 `configure_logging()` 与规则表 |
+| 审计日志 | 本单只做运行日志 | 审计走独立表与独立保留策略，不在本单范围 |
+| 日志采集 | stdout 单行 JSON | 采集侧按 `logger` / `level` / `status` 建索引，无需解析自定义格式 |

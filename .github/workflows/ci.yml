@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Pytest
+        run: python -m pytest
+      - name: Redaction benchmark
+        run: python benchmarks/bench_redaction.py | tee evidence/bench-redaction.txt
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence
+          path: evidence/*.txt
+
+  container-logs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build image
+        run: docker build -t logkit:ci .
+
+      - name: Run container
+        run: docker run -d --name logkit -p 18080:8000 logkit:ci
+
+      - name: Wait for readiness
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null; then echo "ready after ${i} tries"; exit 0; fi
+            sleep 1
+          done
+          echo "container did not become ready"; docker logs logkit; exit 1
+
+      - name: Exercise endpoints
+        run: |
+          set -euo pipefail
+          curl -fsS -o /dev/null -X POST http://127.0.0.1:18080/api/v1/members \
+            -H 'content-type: application/json' \
+            -H 'X-Request-ID: ci.pipeline-1' \
+            -H 'X-Org-Id: 11111111-1111-1111-1111-111111111111' \
+            -H 'X-Site-Id: 22222222-2222-2222-2222-222222222222' \
+            -H 'X-User-Id: 33333333-3333-3333-3333-333333333333' \
+            -d '{"nickname":"member-a","password":"Pa55w0rd-For-Test-Only","contact":{"mobile":"13800138000","email":"zhang.san@example.com","id_card":"11010119900307777X","bank_card":"6222021234567890123"},"tokens":[{"access_token":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtZW1iZXItYSJ9.c2lnbmF0dXJlLXZhbHVl","refresh_token":"tok-def"}]}'
+          curl -fsS -o /dev/null http://127.0.0.1:18080/api/v1/members/9d1b0f7e-0000-4000-8000-000000000000
+          curl -fsS -o /dev/null http://127.0.0.1:18080/healthz
+          curl -fsS -o /dev/null -H 'X-Request-ID: bad id' http://127.0.0.1:18080/healthz
+
+      - name: Dump container logs
+        run: docker logs logkit > container-logs.txt 2>&1
+
+      - name: Print container logs
+        run: cat container-logs.txt
+
+      - name: Verify container logs
+        run: python scripts/verify_logs.py container-logs.txt --min-access 4
+
+      - name: Upload container logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-logs
+          path: container-logs.txt
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f logkit || true

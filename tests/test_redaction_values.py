@@ -1,0 +1,79 @@
+"""验收 ①（值部分）：手机号、身份证号、邮箱、JWT、银行卡号的掩码形状。"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.core.redaction import redact_structure, redact_text
+
+PHONE = "13800138000"
+ID_CARD = "11010119900307777X"
+EMAIL = "zhang.san@example.com"
+BANK_CARD = "6222021234567890123"
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtZW1iZXItYSJ9.c2lnbmF0dXJlLXZhbHVl"
+
+
+def test_mobile_keeps_first_three_and_last_four() -> None:
+    assert redact_text(PHONE) == "138****8000"
+
+
+def test_id_card_keeps_first_and_last_character() -> None:
+    masked = redact_text(ID_CARD)
+    assert masked == "1" + "*" * 16 + "X"
+    assert masked[0] == ID_CARD[0] and masked[-1] == ID_CARD[-1]
+
+
+def test_email_keeps_first_character_and_domain() -> None:
+    assert redact_text(EMAIL) == "z***@example.com"
+
+
+def test_jwt_is_replaced_as_a_whole() -> None:
+    assert redact_text(JWT) == "[JWT]"
+    assert redact_text(f"Bearer {JWT}") == "Bearer [JWT]"
+
+
+def test_bank_card_keeps_last_four() -> None:
+    masked = redact_text(BANK_CARD)
+    assert masked == "*" * 15 + "0123"
+
+
+def test_pii_values_are_masked() -> None:
+    """验收 ①：一段混排文本里 5 类值全部脱敏，原文一个都不留。"""
+    text = (
+        f"会员手机 {PHONE}，身份证 {ID_CARD}，邮箱 {EMAIL}，"
+        f"银行卡 {BANK_CARD}，令牌 {JWT}"
+    )
+    out = redact_text(text)
+    for raw in (PHONE, ID_CARD, EMAIL, BANK_CARD, JWT):
+        assert raw not in out
+    assert "138****8000" in out
+    assert "z***@example.com" in out
+    assert "*" * 15 + "0123" in out
+    assert "[JWT]" in out
+
+
+def test_redaction_is_idempotent() -> None:
+    """二次脱敏不能把已经是掩码的文本再改一遍（否则日志比对会失真）。"""
+    once = redact_text(f"{PHONE} {ID_CARD} {EMAIL} {BANK_CARD} {JWT}")
+    assert redact_text(once) == once
+
+
+def test_plain_text_is_returned_unchanged() -> None:
+    """快路径：无数字、无 @、无 JWT 前缀时原样返回。"""
+    assert redact_text("member.created") == "member.created"
+    assert redact_text("") == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"remark": f"手机 {PHONE}"},
+        {"note": f"token {JWT}"},
+        {"contact": {"mail": EMAIL}},
+    ],
+)
+def test_values_inside_structures_are_masked(value: dict) -> None:
+    out = redact_structure(value)
+    assert PHONE not in str(out)
+    assert JWT not in str(out)
+    assert EMAIL not in str(out)
